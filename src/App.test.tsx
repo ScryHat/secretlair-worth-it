@@ -2,6 +2,7 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/react
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
+import type { ShopProductPage } from './data/shop'
 import type { AnnouncementsData } from './types/announcements'
 import type {
   Catalog,
@@ -11,7 +12,7 @@ import type {
 } from './types/catalog'
 
 const shopMocks = vi.hoisted(() => ({
-  fetchShopProducts: vi.fn(),
+  fetchShopProductPage: vi.fn(),
   resolveGroupAvailability: vi.fn<
     (
       groups: Catalog['groups'],
@@ -209,9 +210,15 @@ const jsonResponse = (value: unknown) =>
 
 beforeEach(() => {
   window.location.hash = '#/'
-  shopMocks.fetchShopProducts.mockReset()
+  shopMocks.fetchShopProductPage.mockReset()
   shopMocks.resolveGroupAvailability.mockClear()
-  shopMocks.fetchShopProducts.mockResolvedValue([bundleProduct])
+  shopMocks.fetchShopProductPage.mockResolvedValue({
+    products: [bundleProduct],
+    total: 1,
+    offset: 0,
+    nextOffset: 50,
+    hasMore: false,
+  } satisfies ShopProductPage)
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: string | URL | Request) =>
@@ -263,6 +270,62 @@ describe('App', () => {
     ).toBeInTheDocument()
   })
 
+  it('shows store loading status before live shop data resolves', async () => {
+    shopMocks.fetchShopProductPage.mockReturnValueOnce(
+      new Promise<ShopProductPage>(() => {}),
+    )
+
+    render(<App />)
+
+    expect(
+      await screen.findByText(
+        'Loading live store products, bundles, prices, and availability',
+      ),
+    ).toBeInTheDocument()
+    expect(
+      screen.getAllByText('Loading store availability').length,
+    ).toBeGreaterThan(0)
+    expect(screen.getAllByText('Loading bundles').length).toBeGreaterThan(0)
+    expect(
+      screen.getByRole('button', { name: 'Show Available Only' }),
+    ).toBeDisabled()
+  })
+
+  it('requests the next StoreSearch offset when home pagination advances', async () => {
+    const user = userEvent.setup()
+    shopMocks.fetchShopProductPage
+      .mockResolvedValueOnce({
+        products: [bundleProduct],
+        total: 100,
+        offset: 0,
+        nextOffset: 50,
+        hasMore: true,
+      } satisfies ShopProductPage)
+      .mockResolvedValueOnce({
+        products: [],
+        total: 100,
+        offset: 50,
+        nextOffset: 100,
+        hasMore: false,
+      } satisfies ShopProductPage)
+
+    render(<App />)
+
+    await user.click(await screen.findByRole('button', { name: 'Next →' }))
+
+    await waitFor(() => {
+      expect(shopMocks.fetchShopProductPage).toHaveBeenCalledTimes(2)
+    })
+    expect(shopMocks.fetchShopProductPage).toHaveBeenNthCalledWith(2, 50)
+    expect(window.location.hash).toBe('#/page/2')
+
+    window.location.hash = '#/'
+    await waitFor(() => {
+      expect(window.location.hash).toBe('#/')
+    })
+    expect(shopMocks.fetchShopProductPage).toHaveBeenCalledTimes(2)
+  })
+
   it('shows bundle-only availability from resolved shop products', async () => {
     render(<App />)
 
@@ -309,10 +372,13 @@ describe('App', () => {
 
   it('lists bundle links, filters product types, and opens a local bundle page', async () => {
     const user = userEvent.setup()
-    shopMocks.fetchShopProducts.mockResolvedValueOnce([
-      componentProduct,
-      resolvedBundleProduct,
-    ])
+    shopMocks.fetchShopProductPage.mockResolvedValueOnce({
+      products: [componentProduct, resolvedBundleProduct],
+      total: 2,
+      offset: 0,
+      nextOffset: 50,
+      hasMore: false,
+    } satisfies ShopProductPage)
 
     render(<App />)
 
@@ -475,7 +541,7 @@ describe('App', () => {
   })
 
   it('warns when live shop loading falls back to a cached snapshot', async () => {
-    shopMocks.fetchShopProducts.mockRejectedValue(new Error('offline'))
+    shopMocks.fetchShopProductPage.mockRejectedValue(new Error('offline'))
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: string | URL | Request) => {

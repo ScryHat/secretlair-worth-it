@@ -118,6 +118,7 @@ export const shopSnapshotSchema = z.object({
   schemaVersion: z.literal(1),
   generatedAt: z.string().datetime(),
   products: z.array(shopProductSchema),
+  sourceError: z.string().optional(),
 })
 export type ShopSnapshot = z.infer<typeof shopSnapshotSchema>
 

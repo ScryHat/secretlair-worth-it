@@ -17,6 +17,12 @@ interface CatalogListProps {
   announcementMetadataBySlug: Record<string, GroupAnnouncementMetadata>
   bundles: SecretLairBundle[]
   bundlesByGroupSlug: Record<string, SecretLairBundle[]>
+  isShopLoading: boolean
+  isShopLoadingMore: boolean
+  hasMoreShopProducts: boolean
+  onRequestNextShopPage: () => Promise<boolean>
+  page: number
+  onPageChange: (page: number) => void
 }
 
 interface GroupDetailProps {
@@ -24,7 +30,10 @@ interface GroupDetailProps {
   availability: GroupAvailability
   announcementMetadata?: GroupAnnouncementMetadata
   bundles: SecretLairBundle[]
+  isShopLoading: boolean
 }
+
+const PAGE_SIZE = 30
 
 const availabilityLabels: Record<Availability, string> = {
   available: 'Available',
@@ -41,10 +50,17 @@ const AvailabilityTag = ({ availability }: { availability: Availability }) => (
 
 const BundleLinks = ({
   bundles,
+  isShopLoading,
 }: {
   bundles: readonly SecretLairBundle[]
+  isShopLoading: boolean
 }) =>
-  bundles.length > 0 ? (
+  isShopLoading ? (
+    <span className="inline-loading-status" role="status">
+      <span className="loader loader-small" aria-hidden="true" />
+      Loading bundles
+    </span>
+  ) : bundles.length > 0 ? (
     <div className="group-bundle-links">
       {bundles.map((bundle) => (
         <div className="group-bundle-link" key={bundle.productId}>
@@ -236,12 +252,30 @@ const GroupValueGrid = ({
   availability,
   className = '',
   saleEndsAt,
+  isShopLoading,
 }: {
   group: SecretLairGroup
   availability: GroupAvailability
   className?: string
   saleEndsAt?: string
+  isShopLoading: boolean
 }) => {
+  if (isShopLoading) {
+    return (
+      <div className={`value-grid ${className}`.trim()} role="status">
+        {['Non-foil', 'Foil'].map((label) => (
+          <div className="value-metric value-metric-loading" key={label}>
+            <div className="metric-heading">
+              <span>{label}</span>
+              <span className="loader loader-small" aria-hidden="true" />
+            </div>
+            <span>Loading store availability</span>
+          </div>
+        ))}
+      </div>
+    )
+  }
+
   if (availability.products && availability.products.length > 0) {
     return (
       <div className={`value-grid product-value-grid ${className}`.trim()}>
@@ -296,6 +330,12 @@ export const CatalogList = ({
   announcementMetadataBySlug,
   bundles,
   bundlesByGroupSlug,
+  isShopLoading,
+  isShopLoadingMore,
+  hasMoreShopProducts,
+  onRequestNextShopPage,
+  page,
+  onPageChange,
 }: CatalogListProps) => {
   const [availableOnly, setAvailableOnly] = useState(false)
   const [showSecretLairs, setShowSecretLairs] = useState(true)
@@ -317,10 +357,28 @@ export const CatalogList = ({
   const filteredBundles = bundles.filter(
     (bundle) => !availableOnly || bundle.purchasable,
   )
-  const displayedCount =
-    (showSecretLairs ? filteredGroups.length : 0) +
-    (showBundles ? filteredBundles.length : 0)
+  const items = [
+    ...(showSecretLairs
+      ? filteredGroups.map((group) => ({
+          type: 'drop' as const,
+          key: `drop-${group.slug}`,
+          group,
+        }))
+      : []),
+    ...(showBundles
+      ? filteredBundles.map((bundle) => ({
+          type: 'bundle' as const,
+          key: `bundle-${bundle.productId}`,
+          bundle,
+        }))
+      : []),
+  ]
+  const displayedCount = items.length
   const totalCount = groups.length + bundles.length
+  const pageCount = Math.max(1, Math.ceil(displayedCount / PAGE_SIZE))
+  const currentPage = Math.min(page, pageCount)
+  const pageStart = (currentPage - 1) * PAGE_SIZE
+  const paginatedItems = items.slice(pageStart, pageStart + PAGE_SIZE)
 
   return (
     <section className="catalog-section" aria-labelledby="catalog-heading">
@@ -344,7 +402,11 @@ export const CatalogList = ({
             type="button"
             className={availableOnly ? 'filter-active' : undefined}
             aria-pressed={availableOnly}
-            onClick={() => setAvailableOnly((isActive) => !isActive)}
+            disabled={isShopLoading}
+            onClick={() => {
+              setAvailableOnly((isActive) => !isActive)
+              onPageChange(1)
+            }}
           >
             Show Available Only
           </button>
@@ -352,7 +414,10 @@ export const CatalogList = ({
             type="button"
             className={showSecretLairs ? 'filter-active' : undefined}
             aria-pressed={showSecretLairs}
-            onClick={() => setShowSecretLairs((isActive) => !isActive)}
+            onClick={() => {
+              setShowSecretLairs((isActive) => !isActive)
+              onPageChange(1)
+            }}
           >
             Drops
           </button>
@@ -360,7 +425,10 @@ export const CatalogList = ({
             type="button"
             className={showBundles ? 'filter-active' : undefined}
             aria-pressed={showBundles}
-            onClick={() => setShowBundles((isActive) => !isActive)}
+            onClick={() => {
+              setShowBundles((isActive) => !isActive)
+              onPageChange(1)
+            }}
           >
             Bundles
           </button>
@@ -369,9 +437,16 @@ export const CatalogList = ({
           {displayedCount} of {totalCount} products
         </span>
       </div>
+      {isShopLoading && (
+        <div className="shop-loading-banner" role="status">
+          <span className="loader loader-small" aria-hidden="true" />
+          Loading live store products, bundles, prices, and availability
+        </div>
+      )}
       <ol className="group-list">
-        {showSecretLairs &&
-          filteredGroups.map((group) => {
+        {paginatedItems.map((item) => {
+          if (item.type === 'drop') {
+            const { group } = item
           const availability = availabilityBySlug[group.slug] ?? {
             nonfoil: 'out-of-stock',
             foil: 'out-of-stock',
@@ -379,7 +454,7 @@ export const CatalogList = ({
           const announcementMetadata =
             announcementMetadataBySlug[group.slug]
           return (
-            <li key={group.slug}>
+            <li key={item.key}>
               <article className="group-row">
                 <div className="group-identity">
                   <h2>
@@ -393,20 +468,23 @@ export const CatalogList = ({
                   </span>
                   <BundleLinks
                     bundles={bundlesByGroupSlug[group.slug] ?? []}
+                    isShopLoading={isShopLoading}
                   />
                 </div>
                 <GroupValueGrid
                   group={group}
                   availability={availability}
                   saleEndsAt={announcementMetadata?.saleEndsAt}
+                  isShopLoading={isShopLoading}
                 />
               </article>
             </li>
           )
-          })}
-        {showBundles &&
-          filteredBundles.map((bundle) => (
-            <li key={`bundle-${bundle.productId}`}>
+          }
+
+          const { bundle } = item
+          return (
+            <li key={item.key}>
               <article className="group-row bundle-row">
                 <div className="group-identity">
                   <p className="eyebrow">Bundle</p>
@@ -438,12 +516,47 @@ export const CatalogList = ({
                 </a>
               </article>
             </li>
-          ))}
+          )
+        })}
       </ol>
       {displayedCount === 0 && (
         <div className="filter-empty" role="status">
           No products match these filters.
         </div>
+      )}
+      {(displayedCount > PAGE_SIZE || hasMoreShopProducts) && (
+        <nav className="pagination" aria-label="Product pages">
+          <button
+            type="button"
+            disabled={currentPage === 1}
+            onClick={() => onPageChange(Math.max(1, currentPage - 1))}
+          >
+            ← Previous
+          </button>
+          <span>
+            Page {currentPage} of {pageCount} · showing {pageStart + 1}–
+            {Math.min(pageStart + PAGE_SIZE, displayedCount)}
+          </span>
+          <button
+            type="button"
+            disabled={
+              isShopLoadingMore ||
+              (currentPage === pageCount && !hasMoreShopProducts)
+            }
+            onClick={async () => {
+              const nextPage = currentPage + 1
+              if (hasMoreShopProducts) {
+                const loaded = await onRequestNextShopPage()
+                if (!loaded) {
+                  return
+                }
+              }
+              onPageChange(nextPage)
+            }}
+          >
+            {isShopLoadingMore ? 'Loading…' : 'Next →'}
+          </button>
+        </nav>
       )}
     </section>
   )
@@ -481,6 +594,7 @@ export const GroupDetail = ({
   availability,
   announcementMetadata,
   bundles,
+  isShopLoading,
 }: GroupDetailProps) => (
   <section className="detail-section" aria-labelledby="group-title">
     <a className="back-link" href="#/">
@@ -491,25 +605,33 @@ export const GroupDetail = ({
         <p className="eyebrow">Secret Lair drop</p>
         <h1 id="group-title">{group.title}</h1>
       </div>
-      <div className="detail-availability" aria-label="Shop availability">
-        <span>
-          Non-foil <AvailabilityTag availability={availability.nonfoil} />
+      {isShopLoading ? (
+        <span className="inline-loading-status" role="status">
+          <span className="loader loader-small" aria-hidden="true" />
+          Loading store availability
         </span>
-        <span>
-          Foil <AvailabilityTag availability={availability.foil} />
-        </span>
-      </div>
+      ) : (
+        <div className="detail-availability" aria-label="Shop availability">
+          <span>
+            Non-foil <AvailabilityTag availability={availability.nonfoil} />
+          </span>
+          <span>
+            Foil <AvailabilityTag availability={availability.foil} />
+          </span>
+        </div>
+      )}
     </div>
     <p className="detail-intro">
       {group.cards.length} cards in source order. Select a card to compare every
       retained printing.
     </p>
-    <BundleLinks bundles={bundles} />
+    <BundleLinks bundles={bundles} isShopLoading={isShopLoading} />
     <GroupValueGrid
       group={group}
       availability={availability}
       className="group-value-grid"
       saleEndsAt={announcementMetadata?.saleEndsAt}
+      isShopLoading={isShopLoading}
     />
     <ol className="card-grid">
       {group.cards.map((card) => (

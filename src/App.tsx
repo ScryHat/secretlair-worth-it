@@ -13,6 +13,7 @@ import {
 import {
   loadAnnouncements,
   loadCatalog,
+  loadMoreShopData,
   loadShopData,
 } from './data/loaders'
 import {
@@ -24,7 +25,7 @@ import type { AnnouncementsData } from './types/announcements'
 import type { Catalog, GroupAvailability, ShopProduct } from './types/catalog'
 
 type Route =
-  | { page: 'catalog' }
+  | { page: 'catalog'; pageNumber: number }
   | { page: 'group'; slug: string }
   | { page: 'card'; slug: string; oracleId: string }
   | { page: 'bundle'; productId: string }
@@ -41,6 +42,12 @@ type ShopState =
       products: ShopProduct[]
       source: 'live' | 'cache'
       cachedAt: string | null
+      snapshotError?: string
+      total: number
+      nextOffset: number
+      hasMore: boolean
+      loadingMore: boolean
+      loadMoreError?: string
     }
   | { status: 'error'; products: ShopProduct[]; message: string }
 
@@ -59,6 +66,14 @@ const safeDecode = (value: string) => {
 
 const parseHash = (hash: string): Route => {
   const path = hash.replace(/^#\/?/, '')
+  const catalogPageMatch = path.match(/^page\/(\d+)$/)
+  if (catalogPageMatch) {
+    return {
+      page: 'catalog',
+      pageNumber: Math.max(1, Number(catalogPageMatch[1])),
+    }
+  }
+
   const cardMatch = path.match(/^group\/([^/]+)\/card\/([^/]+)$/)
 
   if (cardMatch) {
@@ -82,7 +97,7 @@ const parseHash = (hash: string): Route => {
     }
   }
 
-  return { page: 'catalog' }
+  return { page: 'catalog', pageNumber: 1 }
 }
 
 const useHashRoute = () => {
@@ -134,7 +149,11 @@ function App() {
     loadShopData()
       .then((result) => {
         if (active) {
-          setShopState({ status: 'loaded', ...result })
+          setShopState({
+            status: 'loaded',
+            ...result,
+            loadingMore: false,
+          })
         }
       })
       .catch((error: unknown) => {
@@ -243,6 +262,65 @@ function App() {
     [announcementMetadataBySlug, currentTime, rawAvailabilityBySlug],
   )
 
+  const requestNextShopPage = async (): Promise<boolean> => {
+    if (
+      shopState.status !== 'loaded' ||
+      shopState.source !== 'live' ||
+      !shopState.hasMore ||
+      shopState.loadingMore
+    ) {
+      return false
+    }
+
+    const offset = shopState.nextOffset
+    setShopState({ ...shopState, loadingMore: true })
+
+    try {
+      const page = await loadMoreShopData(offset)
+      setShopState((current) => {
+        if (current.status !== 'loaded') {
+          return current
+        }
+
+        const productsById = new Map(
+          current.products.map((product) => [
+            product.productId,
+            product,
+          ]),
+        )
+        for (const product of page.products) {
+          productsById.set(product.productId, product)
+        }
+
+        return {
+          ...current,
+          products: [...productsById.values()],
+          total: page.total,
+          nextOffset: page.nextOffset,
+          hasMore: page.hasMore,
+          loadingMore: false,
+          loadMoreError: undefined,
+        }
+      })
+      return true
+    } catch (error) {
+      const message = getErrorMessage(
+        error,
+        'More store products could not be loaded.',
+      )
+      setShopState((current) =>
+        current.status === 'loaded'
+          ? {
+              ...current,
+              loadingMore: false,
+              loadMoreError: message,
+            }
+          : current,
+      )
+      return false
+    }
+  }
+
   const mainContent = (() => {
     if (catalogState.status === 'loading') {
       return (
@@ -304,6 +382,7 @@ function App() {
             announcementMetadataBySlug[selectedGroup.slug]
           }
           bundles={bundlesByGroupSlug[selectedGroup.slug] ?? []}
+          isShopLoading={shopState.status === 'loading'}
         />
       )
     }
@@ -315,6 +394,21 @@ function App() {
         announcementMetadataBySlug={announcementMetadataBySlug}
         bundles={bundles}
         bundlesByGroupSlug={bundlesByGroupSlug}
+        isShopLoading={shopState.status === 'loading'}
+        isShopLoadingMore={
+          shopState.status === 'loaded' && shopState.loadingMore
+        }
+        hasMoreShopProducts={
+          shopState.status === 'loaded' &&
+          shopState.source === 'live' &&
+          shopState.hasMore
+        }
+        onRequestNextShopPage={requestNextShopPage}
+        page={route.page === 'catalog' ? route.pageNumber : 1}
+        onPageChange={(pageNumber) => {
+          window.location.hash =
+            pageNumber === 1 ? '#/' : `#/page/${pageNumber}`
+        }}
       />
     )
   })()
@@ -331,6 +425,9 @@ function App() {
               ? formatTimestamp(shopState.cachedAt)
               : 'an unknown time'}
             .
+            {shopState.snapshotError
+              ? ' The deployment snapshot was unavailable, so no cached products are present.'
+              : ''}
           </span>
         </div>
       )}
@@ -338,6 +435,12 @@ function App() {
         <div className="data-notice error-notice" role="alert">
           <strong>Shop availability unavailable</strong>
           <span>{shopState.message}</span>
+        </div>
+      )}
+      {shopState.status === 'loaded' && shopState.loadMoreError && (
+        <div className="data-notice error-notice" role="alert">
+          <strong>More shop products unavailable</strong>
+          <span>{shopState.loadMoreError}</span>
         </div>
       )}
       {announcementsState.status === 'error' && (

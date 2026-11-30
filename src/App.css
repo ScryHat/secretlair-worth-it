@@ -214,6 +214,11 @@ h2 {
   color: var(--ink);
 }
 
+.availability-filters button:disabled {
+  cursor: wait;
+  opacity: 0.45;
+}
+
 .availability-filters .filter-active {
   border-color: rgba(216, 182, 107, 0.65);
   color: var(--gold-light);
@@ -232,6 +237,28 @@ h2 {
   border-bottom: 1px solid var(--line);
   color: var(--muted);
   text-align: center;
+}
+
+.shop-loading-banner,
+.inline-loading-status {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.shop-loading-banner {
+  margin-bottom: 15px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: rgba(17, 21, 27, 0.58);
+}
+
+.inline-loading-status {
+  margin-top: 9px;
 }
 
 .group-row {
@@ -474,6 +501,16 @@ h2 {
   border: 1px solid var(--line);
   border-radius: 12px;
   background: rgba(17, 21, 27, 0.72);
+}
+
+.value-metric-loading {
+  display: grid;
+  align-content: start;
+  min-height: 105px;
+}
+
+.value-metric-loading > span {
+  margin-top: 22px;
 }
 
 .value-metric-link {
@@ -892,6 +929,42 @@ h2 {
   animation: spin 800ms linear infinite;
 }
 
+.loader-small {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+}
+
+.pagination {
+  display: flex;
+  gap: 18px;
+  align-items: center;
+  justify-content: center;
+  padding: 28px 0 8px;
+  color: var(--dim);
+  font-size: 11px;
+}
+
+.pagination button {
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--muted);
+  background: var(--panel);
+  cursor: pointer;
+}
+
+.pagination button:hover:not(:disabled) {
+  border-color: var(--gold);
+  color: var(--gold-light);
+  background: rgba(216, 182, 107, 0.1);
+}
+
+.pagination button:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
 @keyframes spin {
   to {
     transform: rotate(360deg);
@@ -967,6 +1040,12 @@ h2 {
   .catalog-filter-bar {
     align-items: flex-start;
     flex-direction: column;
+  }
+
+  .pagination {
+    align-items: stretch;
+    flex-direction: column;
+    text-align: center;
   }
 
   .value-grid,

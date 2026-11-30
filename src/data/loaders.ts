@@ -11,12 +11,16 @@ import {
   type PrintingDetails,
   type ShopProduct,
 } from '../types/catalog'
-import { fetchShopProducts } from './shop'
+import { fetchShopProductPage } from './shop'
 
 export interface ShopLoadResult {
   products: ShopProduct[]
   source: 'live' | 'cache'
   cachedAt: string | null
+  snapshotError?: string
+  total: number
+  nextOffset: number
+  hasMore: boolean
 }
 
 const getDataUrl = (relativePath: string) => {
@@ -58,8 +62,15 @@ export const loadAnnouncements = (): Promise<AnnouncementsData> =>
 
 export const loadShopData = async (): Promise<ShopLoadResult> => {
   try {
-    const products = await fetchShopProducts()
-    return { products, source: 'live', cachedAt: null }
+    const page = await fetchShopProductPage()
+    return {
+      products: page.products,
+      source: 'live',
+      cachedAt: null,
+      total: page.total,
+      nextOffset: page.nextOffset,
+      hasMore: page.hasMore,
+    }
   } catch {
     const snapshot = await fetchValidatedJson(
       './data/shop.json',
@@ -71,9 +82,18 @@ export const loadShopData = async (): Promise<ShopLoadResult> => {
       products: snapshot.products,
       source: 'cache',
       cachedAt: snapshot.generatedAt,
+      total: snapshot.products.length,
+      nextOffset: snapshot.products.length,
+      hasMore: false,
+      ...(snapshot.sourceError
+        ? { snapshotError: snapshot.sourceError }
+        : {}),
     }
   }
 }
+
+export const loadMoreShopData = (offset: number) =>
+  fetchShopProductPage(offset)
 
 export const loadPrintingDetails = (
   oracleId: string,

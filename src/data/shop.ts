@@ -12,6 +12,8 @@ const STORE_SEARCH_URL =
   'https://storesearch.eu.scalefast.com/StoreSearch?userID=10751401&locale=en_US&currency=USD&crit=ALL&sort=availability_wotc,featured&count=50&env=prod&preference=1789490441FQJbit9zQiGbArOTqma9&aggs=cf_kw_product_type!max_price!min_price&aggs_crit=custom_fields&filters=feedID:72135&offset='
 const SECRET_LAIR_SHOP_URL = 'https://secretlair.wizards.com/us/shopall'
 const PAGE_SIZE = 50
+const STORE_REQUEST_ATTEMPTS = 3
+const STORE_RETRY_DELAY_MS = 1_000
 const STORE_DATE_PATTERN =
   /^(\d{4})\/(\d{2})\/(\d{2}) (\d{2}):(\d{2})$/
 const STORE_TIME_ZONE = 'Europe/Paris'
@@ -398,6 +400,78 @@ export const parseShopPage = (
   }
 }
 
+export interface ShopProductPage {
+  products: ShopProduct[]
+  total: number
+  offset: number
+  nextOffset: number
+  hasMore: boolean
+}
+
+const getStoreRequestInit = (): RequestInit | undefined =>
+  !('document' in globalThis)
+    ? {
+        headers: {
+          Accept: 'application/json, text/plain, */*',
+          'Accept-Language': 'en-US,en;q=0.9',
+          Origin: 'https://secretlair.wizards.com',
+          Referer: 'https://secretlair.wizards.com/us/shopall',
+          'User-Agent':
+            'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/142 Safari/537.36',
+        },
+      }
+    : undefined
+
+export const fetchShopProductPage = async (
+  offset = 0,
+  fetchImpl: typeof fetch = fetch,
+  now = new Date(),
+): Promise<ShopProductPage> => {
+  const requestInit = getStoreRequestInit()
+  let response: Response | null = null
+
+  for (
+    let attempt = 0;
+    attempt < STORE_REQUEST_ATTEMPTS;
+    attempt += 1
+  ) {
+    const requestUrl = `${STORE_SEARCH_URL}${offset}`
+    response = requestInit
+      ? await fetchImpl(requestUrl, requestInit)
+      : await fetchImpl(requestUrl)
+    if (response.ok || response.status !== 403) {
+      break
+    }
+
+    if (attempt < STORE_REQUEST_ATTEMPTS - 1) {
+      await response.body?.cancel()
+      await new Promise((resolve) =>
+        setTimeout(resolve, STORE_RETRY_DELAY_MS * (attempt + 1)),
+      )
+    }
+  }
+
+  if (!response?.ok) {
+    const responseText = response
+      ? (await response.text()).slice(0, 200).replace(/\s+/g, ' ')
+      : 'No response'
+    throw new Error(
+      `StoreSearch request failed (${response?.status ?? 'unknown'} ${response?.statusText ?? 'Unknown error'}): ${responseText}`,
+    )
+  }
+
+  const page = parseShopPage(await response.json(), now)
+  const nextOffset = offset + PAGE_SIZE
+
+  return {
+    products: page.products,
+    total: page.total,
+    offset,
+    nextOffset,
+    hasMore: nextOffset < page.total,
+  }
+}
+
 export const fetchShopProducts = async (
   fetchImpl: typeof fetch = fetch,
   now = new Date(),
@@ -409,15 +483,7 @@ export const fetchShopProducts = async (
   let offset = 0
 
   while (expectedTotal === null || fetchedProductCount < expectedTotal) {
-    const response = await fetchImpl(`${STORE_SEARCH_URL}${offset}`)
-
-    if (!response.ok) {
-      throw new Error(
-        `StoreSearch request failed (${response.status} ${response.statusText}).`,
-      )
-    }
-
-    const page = parseShopPage(await response.json(), now)
+    const page = await fetchShopProductPage(offset, fetchImpl, now)
 
     if (expectedTotal === null) {
       expectedTotal = page.total
@@ -449,7 +515,7 @@ export const fetchShopProducts = async (
       throw new Error('StoreSearch pagination made no progress.')
     }
 
-    offset += PAGE_SIZE
+    offset = page.nextOffset
   }
 
   return [...productsById.values()]

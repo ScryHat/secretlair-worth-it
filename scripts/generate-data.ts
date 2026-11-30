@@ -50,6 +50,7 @@ const diagnosticsSchema = z.object({
   generatedAt: z.string().datetime(),
   scryfallUpdatedAt: z.string().datetime(),
   unmatchedSldCardIds: z.array(z.string().uuid()),
+  bulkFallbackSldCardIds: z.array(z.string().uuid()),
   counts: z.object({
     groups: z.number().int().positive(),
     groupedCardReferences: z.number().int().positive(),
@@ -67,6 +68,7 @@ const diagnosticsSchema = z.object({
     bulkCompletedAt: z.string().datetime(),
     completedAt: z.string().datetime(),
   }),
+  shopFetchError: z.string().optional(),
 })
 
 type Diagnostics = z.infer<typeof diagnosticsSchema>
@@ -278,10 +280,22 @@ const replaceGeneratedData = async (
 
 const generateData = async (): Promise<void> => {
   const startedAt = new Date()
-  const [groups, shopProducts] = await Promise.all([
+  const [groups, shopResult] = await Promise.all([
     fetchSldGroups(),
-    fetchShopProducts(fetch, startedAt),
+    fetchShopProducts(fetch, startedAt)
+      .then((products) => ({ products, error: null }))
+      .catch((error: unknown) => {
+        const message =
+          error instanceof Error
+            ? error.message
+            : 'Unknown StoreSearch failure'
+        console.warn(
+          `::warning title=StoreSearch snapshot unavailable::${message}`,
+        )
+        return { products: [], error: message }
+      }),
   ])
+  const shopProducts = shopResult.products
   const groupsFetchedAt = new Date()
   validateGroups(groups)
 
@@ -346,14 +360,31 @@ const generateData = async (): Promise<void> => {
   )
 
   const bulkCompletedAt = new Date()
-  const unmatchedSldCardIds = uniqueSldCardIds
+  const bulkFallbackSldCardIds = uniqueSldCardIds
     .filter((cardId) => !bulkSldCardsById.has(cardId))
     .sort()
 
-  if (unmatchedSldCardIds.length > 0) {
-    throw new Error(
-      `Scryfall bulk data did not contain ${unmatchedSldCardIds.length} SLD card IDs: ${unmatchedSldCardIds.join(', ')}`,
-    )
+  for (const cardId of bulkFallbackSldCardIds) {
+    const liveCard = resolvedSldCards.cardsById.get(cardId)
+    const oracleId = liveCard ? getScryfallOracleId(liveCard) : null
+    if (!liveCard || !oracleId) {
+      throw new Error(
+        `Scryfall card ${cardId} is unavailable from bulk and collection data`,
+      )
+    }
+
+    bulkSldCardsById.set(cardId, liveCard)
+    if (
+      SUPPORTED_FINISHES.some(
+        (finish) => getEligibleUsdPrice(liveCard, finish) !== null,
+      )
+    ) {
+      const printings = oraclePrintings.get(oracleId) ?? []
+      if (!printings.some((printing) => printing.id === liveCard.id)) {
+        printings.push(liveCard)
+        oraclePrintings.set(oracleId, printings)
+      }
+    }
   }
 
   const catalogGroups: SecretLairGroup[] = groups.map((group) => {
@@ -422,6 +453,7 @@ const generateData = async (): Promise<void> => {
       schemaVersion: 1,
       generatedAt: generatedAtIso,
       products: shopProducts,
+      ...(shopResult.error ? { sourceError: shopResult.error } : {}),
     },
     'shop.json',
   )
@@ -466,7 +498,8 @@ const generateData = async (): Promise<void> => {
       schemaVersion: 1,
       generatedAt: generatedAtIso,
       scryfallUpdatedAt: catalog.scryfallUpdatedAt,
-      unmatchedSldCardIds,
+      unmatchedSldCardIds: [],
+      bulkFallbackSldCardIds,
       counts: {
         groups: groups.length,
         groupedCardReferences: groupedCardIds.length,
@@ -487,6 +520,9 @@ const generateData = async (): Promise<void> => {
         bulkCompletedAt: bulkCompletedAt.toISOString(),
         completedAt: generatedAtIso,
       },
+      ...(shopResult.error
+        ? { shopFetchError: shopResult.error }
+        : {}),
     },
     'diagnostics.json',
   )
